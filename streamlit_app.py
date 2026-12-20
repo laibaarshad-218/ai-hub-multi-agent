@@ -20,6 +20,96 @@ import streamlit as st
 
 from ai_hub import HashMap, MasterAgent, binary_search_iter, binary_search_rec
 
+
+def get_supabase_client():
+    """Create a Supabase client from Streamlit Secrets; never hard-code credentials."""
+    try:
+        from supabase import create_client
+        url = st.secrets.get("SUPABASE_URL", "").strip()
+        key = st.secrets.get("SUPABASE_KEY", "").strip()
+        if not url or not key:
+            return None
+        client = create_client(url, key)
+        token = st.session_state.get("sb_access_token")
+        refresh = st.session_state.get("sb_refresh_token")
+        if token and refresh:
+            try:
+                client.auth.set_session(token, refresh)
+            except Exception:
+                st.session_state.pop("sb_access_token", None)
+                st.session_state.pop("sb_refresh_token", None)
+                st.session_state.pop("sb_user", None)
+                return None
+        return client
+    except Exception:
+        return None
+
+
+def render_auth_gate():
+    """Show login/signup before the private AI Hub workspace."""
+    client = get_supabase_client()
+    if client is None:
+        st.error("Supabase connection is not ready. Check SUPABASE_URL and SUPABASE_KEY in Streamlit Secrets, then reboot the app.")
+        st.stop()
+
+    st.markdown("<div style='max-width:620px;margin:7vh auto 0;text-align:center'>"
+                "<h1 style='color:white'>✨ AI Hub</h1>"
+                "<p style='color:#a9b1e6'>Sign in to save your conversations securely.</p></div>",
+                unsafe_allow_html=True)
+    left, center, right = st.columns([1, 2, 1])
+    with center:
+        mode = st.radio("Choose", ["Login", "Sign up"], horizontal=True, label_visibility="collapsed")
+        email = st.text_input("Email", key="auth_email")
+        password = st.text_input("Password", type="password", key="auth_password")
+        if mode == "Login":
+            if st.button("Login", type="primary", use_container_width=True):
+                try:
+                    result = client.auth.sign_in_with_password({"email": email.strip(), "password": password})
+                    st.session_state.sb_access_token = result.session.access_token
+                    st.session_state.sb_refresh_token = result.session.refresh_token
+                    st.session_state.sb_user = result.user.id
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Login failed: {exc}")
+        else:
+            if st.button("Create account", type="primary", use_container_width=True):
+                try:
+                    result = client.auth.sign_up({"email": email.strip(), "password": password})
+                    if result.session:
+                        st.session_state.sb_access_token = result.session.access_token
+                        st.session_state.sb_refresh_token = result.session.refresh_token
+                        st.session_state.sb_user = result.user.id
+                        st.rerun()
+                    else:
+                        st.success("Account created. Check your email to confirm it, then return here and log in.")
+                except Exception as exc:
+                    st.error(f"Signup failed: {exc}")
+        st.caption("Use a strong password. Never share your password or API keys.")
+    st.stop()
+
+
+def save_chat_record(client, prompt, response, agent_name):
+    """Persist one agent response. RLS restricts rows to the signed-in user."""
+    try:
+        client.table("chat_history").insert({
+            "user_id": st.session_state.get("sb_user"),
+            "prompt": prompt,
+            "response": response,
+            "agent_name": agent_name
+        }).execute()
+    except Exception as exc:
+        st.warning(f"Could not save chat history: {exc}")
+
+
+def load_chat_records(client, limit=100):
+    try:
+        return (client.table("chat_history").select(
+            "id,prompt,response,agent_name,created_at"
+        ).order("created_at", desc=True).limit(limit).execute().data) or []
+    except Exception as exc:
+        st.warning(f"Could not load saved chats: {exc}")
+        return []
+
 st.set_page_config(page_title="AI Hub | Multi-Agent AI Platform", page_icon="✨", layout="wide")
 
 CSS = """<style>
@@ -463,6 +553,13 @@ if "m" not in st.session_state:
     st.session_state.explored = False
     st.session_state.chat = [{"role": "assistant", "agents": [], "prompt": "",
                               "text": "Hi! I'm the Master Agent 👑 Ask for an image, a video, code, writing, research, marketing or a design."}]
+# Require an authenticated Supabase user before showing the app.
+if "sb_user" not in st.session_state:
+    render_auth_gate()
+sb_client = get_supabase_client()
+if sb_client is None:
+    render_auth_gate()
+
 m = st.session_state.m
 
 # ------------------------------------------------------------------ sidebar
@@ -483,6 +580,15 @@ with st.sidebar:
     else:
         st.caption("🟡 Gemini setup needed — add API key in Secrets")
     st.toggle("🎉 Celebrations", value=True, key="celebrate")
+    st.caption("Signed in: " + str(st.session_state.get("sb_user", ""))[:8] + "…")
+    if st.button("Log out", key="logout_btn"):
+        try:
+            sb_client.auth.sign_out()
+        except Exception:
+            pass
+        for key in ("sb_user", "sb_access_token", "sb_refresh_token"):
+            st.session_state.pop(key, None)
+        st.rerun()
 
 # ------------------------------------------------------------------ top bar
 NAV = [("Home", "🏠  Home"), ("Workspace", "🚀  Workspace"), ("Chat", "💬  Chat"), ("3D Lab", "🧊  3D Lab"),
@@ -561,7 +667,12 @@ elif page.endswith("Workspace"):
                 tool = random.choice(m.agents[name].tools)
                 bump(name)
                 ui(f'<div class="say">{avatar(name, 84)}<div class="bubble"><b>{name} Agent</b> · {tool_chip(tool)}<br>{SAY[name]}</div></div>')
-                agent_output(name, prompt, f"w{target}{name}")
+                answer, err = generate_agent_response(name, prompt)
+                if err:
+                    st.error(err)
+                else:
+                    agent_output(name, prompt, f"w{target}{name}", saved_response=answer)
+                    save_chat_record(sb_client, prompt, answer, name)
         summary = f"Master Agent matched {', '.join(matched)}. The pipeline finished successfully."
         embed_html(SPEAK_HTML.replace("__TEXT__", json.dumps(summary)), 56)
         if st.session_state.get("celebrate", True):
@@ -571,6 +682,7 @@ elif page.endswith("Workspace"):
 # ================================================================== CHAT
 elif page.endswith("Chat"):
     pagehead("Chat", "Talk to the Master Agent like a messenger. Every message is routed to the right anime agent.")
+    st.caption("Your new conversations are automatically saved to your Supabase account.")
     chat = st.session_state.chat
     for i in range(max(0, len(chat) - 8), len(chat)):
         msg = chat[i]
@@ -613,9 +725,11 @@ elif page.endswith("Chat"):
                 else:
                     results[name] = result
                     agent_output(name, text, f"c{base}{name}", saved_response=result)
+                    save_chat_record(sb_client, text, result, name)
         chat.append({"role": "user", "text": text, "agents": [], "prompt": ""})
         chat.append({"role": "assistant", "text": reply, "agents": agents, "prompt": text, "results": results})
 
+# ================================================================== SAVED HISTORY
 # ================================================================== 3D LAB
 elif page.endswith("3D Lab"):
     pagehead("3D Lab", "Explore the data structures in 3D. Drag to rotate, scroll to zoom.")
@@ -657,28 +771,21 @@ elif page.endswith("Analytics"):
 
 # ================================================================== HISTORY
 elif page.endswith("History"):
-    pagehead("History", "Your prompts, stored in three kinds of linked lists.")
-    c1, c2 = st.columns(2)
-    with c1:
-        rev = st.toggle("Reverse order (O(n))")
-        if rev:
-            m.history.reverse()
+    pagehead("Saved Chat History", "Your recent Gemini agent responses saved to Supabase.")
+    records = load_chat_records(sb_client)
+    if not records:
+        st.info("No saved conversations yet. Send a message in Chat or run an agent in Workspace.")
+    else:
+        for row in records:
+            with st.expander(f"{row.get('agent_name') or 'Agent'} · {row.get('prompt','')[:90]}"):
+                st.caption(str(row.get("created_at", "")))
+                st.markdown("**Your prompt**")
+                st.write(row.get("prompt", ""))
+                st.markdown("**AI response**")
+                st.markdown(row.get("response", ""))
+    with st.expander("Local DSA prompt history"):
         ui(f'<div class="card"><h4>Prompt history · Singly linked list</h4>{nodes(m.history.to_list())}</div>')
-        if rev:
-            m.history.reverse()
-    with c2:
-        ui(f'<div class="card"><h4>Last 5 prompts · Circular linked list</h4>{nodes(m.recent.to_list())}</div>')
-    st.write("")
-    b1, b2, _ = st.columns([1, 1, 5])
-    if b1.button("← Back"):
-        m.browser.back()
-    if b2.button("Forward →"):
-        m.browser.forward()
-    cur = m.browser.current.data if m.browser.current else None
-    ui('<div class="card"><h4>Navigator · Doubly linked list (O(1))</h4><p>'
-       + (f'Currently at: <b style="color:#fff">{H.escape(cur)}</b>' if cur else "Send a prompt in the Workspace first.") + '</p></div>')
-
-# ================================================================== TOOLS
+        ui(f'<div class="card"><h4>Recent prompts · Circular linked list</h4>{nodes(m.recent.to_list())}</div>')
 elif page.endswith("AI Tools"):
     pagehead("AI Tools", "A catalog of 30 tools, searchable with a BST and binary search.")
     c1, c2 = st.columns(2)
