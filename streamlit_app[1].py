@@ -239,7 +239,7 @@ def generate_gemini_text(prompt, system_instruction="You are a helpful AI assist
 st.set_page_config(page_title="AI Hub | Multi-Agent AI Platform", page_icon="✨", layout="wide")
 
 CSS = """<style>
-#MainMenu, footer, header[data-testid="stHeader"], [data-testid="stToolbar"] {visibility:hidden; height:0;}
+#MainMenu, footer, [data-testid="stToolbar"] {visibility:hidden;}
 .stApp {background: radial-gradient(1200px 600px at 80% -10%, #2a1d6b 0%, transparent 60%), radial-gradient(900px 500px at -10% 10%, #0b4f6c 0%, transparent 55%), #0b0e1f;}
 .block-container {padding-top:1rem; max-width:1180px;}
 html, body, [class*="css"] {font-family:'Inter','Segoe UI',Arial,sans-serif;}
