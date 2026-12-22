@@ -716,17 +716,37 @@ with st.sidebar:
         for key in ("sb_user", "sb_access_token", "sb_refresh_token"):
             st.session_state.pop(key, None)
         st.rerun()
-
 # ------------------------------------------------------------------ top bar
-NAV = [("Home", "🏠  Home"), ("Workspace", "🚀  Workspace"), ("Chat", "💬  Chat"), ("3D Lab", "🧊  3D Lab"),
-       ("Analytics", "📊  Analytics"), ("DSA Lab", "🧪  DSA Lab")]
-tb = st.columns([3, 1, 1, 1, 1, 1, 1])
-with tb[0]:
-    ui('<div style="padding-top:8px"><b style="color:#fff;font-size:18px">AI Hub</b> '
-       '<span style="color:#8f98d6">/ ' + H.escape(page.strip().split("  ", 1)[-1]) + '</span>'
-       '<span class="live">● Live</span></div>')
-for c, (label, target) in zip(tb[1:], NAV):
-    c.button(label, key="nav_" + label, on_click=goto, args=(target,))
+NAV = [
+    ("🏠 Home", "🏠  Home"),
+    ("🚀 Workspace", "🚀  Workspace"),
+    ("💬 Chat", "💬  Chat"),
+    ("📁 File Analyzer", "📁  File Analyzer"),
+    ("🎨 Content Studio", "🎨  Content Studio"),
+    ("🧊 3D Lab", "🧊  3D Lab"),
+    ("📊 Analytics", "📊  Analytics"),
+    ("🕘 History", "🕘  History"),
+    ("🧰 AI Tools", "🧰  AI Tools"),
+    ("🕸️ Agent Network", "🕸️  Agent Network"),
+    ("🧪 DSA Lab", "🧪  DSA Lab"),
+    ("👤 Profile", "👤  Profile"),
+]
+
+ui('<div style="padding:12px 0"><b style="color:#fff;font-size:24px">✨ AI Hub</b> '
+   '<span class="live">● Live</span></div>')
+
+for start in range(0, len(NAV), 6):
+    nav_row = NAV[start:start + 6]
+    cols = st.columns(6)
+    for col, (label, target) in zip(cols, nav_row):
+        col.button(
+            label,
+            key="nav_" + str(start) + "_" + label,
+            on_click=goto,
+            args=(target,),
+            use_container_width=True
+        )
+
 st.write("")
 
 # ================================================================== HOME
